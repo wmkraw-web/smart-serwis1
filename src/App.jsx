@@ -27,7 +27,7 @@ async function zmniejsz(plik, max = 1400) {
     zrodlo = await new Promise((ok, zle) => {
       const img = new Image();
       img.onload = () => ok(img);
-      img.onerror = () => zle(new Error('Nie udało się wczytać zdjęcia.'));
+      img.onerror = () => zle(new Error('Nie udało się otworzyć tego pliku jako zdjęcia (wybierz plik JPG lub PNG).'));
       img.src = URL.createObjectURL(plik);
     });
     w = zrodlo.naturalWidth; h = zrodlo.naturalHeight;
@@ -183,6 +183,7 @@ function Formularz({ start, onZapisz, onAnuluj }) {
   const [czyta, setCzyta] = useState(false);
   const [komunikat, setKomunikat] = useState('');
   const aparat = useRef(null);
+  const pliki = useRef(null);
   const ustaw = (k) => (e) => setD({ ...d, [k]: e.target.value });
 
   const tabliczka = async (e) => {
@@ -215,11 +216,17 @@ function Formularz({ start, onZapisz, onAnuluj }) {
     <form onSubmit={wyslij} className="p-4 sm:p-6 overflow-y-auto h-full space-y-4 pb-24">
       <h2 className="text-xl font-bold text-slate-800">{d.id ? 'Edytuj urządzenie' : 'Nowe urządzenie'}</h2>
 
-      <button type="button" onClick={() => aparat.current?.click()} disabled={czyta} className="w-full flex items-center justify-center gap-2 border-2 border-dashed border-blue-300 bg-blue-50 text-blue-700 rounded-xl py-4 font-medium">
-        {czyta ? <><Loader2 className="w-5 h-5 animate-spin" /> Czytam tabliczkę…</> : <><Camera className="w-5 h-5" /> Zdjęcie tabliczki (aparat lub galeria)</>}
-      </button>
-      <input ref={aparat} type="file" accept="image/*" className="hidden" onChange={tabliczka} />
-      <p className="text-xs text-slate-500 -mt-2">Tabliczka jest zwykle z tyłu, w drzwiach (pralka, zmywarka) albo pod spodem (laptop). Wszystkie pola poniżej są nieobowiązkowe – wystarczy typ albo marka.</p>
+      {czyta ? (
+        <div className="w-full flex items-center justify-center gap-2 border-2 border-dashed border-blue-300 bg-blue-50 text-blue-700 rounded-xl py-4 font-medium"><Loader2 className="w-5 h-5 animate-spin" /> Czytam tabliczkę…</div>
+      ) : (
+        <div className="grid grid-cols-2 gap-2">
+          <button type="button" onClick={() => aparat.current?.click()} className="flex items-center justify-center gap-2 border-2 border-dashed border-blue-300 bg-blue-50 text-blue-700 rounded-xl py-4 font-medium"><Camera className="w-5 h-5" /> Aparat</button>
+          <button type="button" onClick={() => pliki.current?.click()} className="flex items-center justify-center gap-2 border-2 border-dashed border-blue-300 bg-blue-50 text-blue-700 rounded-xl py-4 font-medium"><ImagePlus className="w-5 h-5" /> Z plików</button>
+        </div>
+      )}
+      <input ref={aparat} type="file" accept="image/*" capture="environment" className="hidden" onChange={tabliczka} />
+      <input ref={pliki} type="file" className="hidden" onChange={tabliczka} />
+      <p className="text-xs text-slate-500 -mt-2">Zrób zdjęcie tabliczki znamionowej – AI wpisze dane samo. Tabliczka jest zwykle z tyłu, w drzwiach (pralka, zmywarka) albo pod spodem (laptop). Wszystkie pola poniżej są nieobowiązkowe – wystarczy typ albo marka.</p>
       {komunikat && <div className="text-sm bg-amber-50 border border-amber-200 text-amber-900 rounded-lg p-3">{komunikat}</div>}
 
       <Pole label="Co to za sprzęt"><input className={klasaPola} value={d.type} onChange={ustaw('type')} placeholder="np. Pralka, Telewizor, Laptop" /></Pole>
@@ -265,6 +272,7 @@ function Czat({ device, historia, ustawHistorie, onWstecz, onZapiszInstrukcje })
   const [pytajCzysc, setPytajCzysc] = useState(false);
   const dol = useRef(null);
   const aparat = useRef(null);
+  const pliki = useRef(null);
 
   useEffect(() => { dol.current?.scrollIntoView({ behavior: 'smooth' }); }, [historia, pisze, instrukcje]);
 
@@ -389,8 +397,10 @@ function Czat({ device, historia, ustawHistorie, onWstecz, onZapiszInstrukcje })
           </div>
         )}
         <form onSubmit={(e) => { e.preventDefault(); wyslij(); }} className="flex gap-2 items-end">
-          <button type="button" onClick={() => aparat.current?.click()} className="p-2.5 text-slate-500 bg-slate-100 rounded-xl" title="Dołącz zdjęcie"><ImagePlus className="w-5 h-5" /></button>
-          <input ref={aparat} type="file" accept="image/*" className="hidden" onChange={dodajZdjecie} />
+          <button type="button" onClick={() => aparat.current?.click()} className="p-2.5 text-slate-500 bg-slate-100 rounded-xl" title="Zrób zdjęcie"><Camera className="w-5 h-5" /></button>
+          <button type="button" onClick={() => pliki.current?.click()} className="p-2.5 text-slate-500 bg-slate-100 rounded-xl" title="Zdjęcie z plików"><ImagePlus className="w-5 h-5" /></button>
+          <input ref={aparat} type="file" accept="image/*" capture="environment" className="hidden" onChange={dodajZdjecie} />
+          <input ref={pliki} type="file" className="hidden" onChange={dodajZdjecie} />
           <textarea rows={1} value={input} onChange={(e) => setInput(e.target.value)} placeholder="Opisz problem…" className="flex-1 bg-slate-100 rounded-xl px-3 py-2.5 outline-none text-sm resize-none max-h-32 min-w-0" disabled={pisze} />
           <button type="submit" disabled={(!input.trim() && !zdjecie) || pisze} className="bg-blue-600 disabled:bg-slate-300 text-white p-2.5 rounded-xl"><Send className="w-5 h-5" /></button>
         </form>
