@@ -1,638 +1,447 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Plus, Wrench, Calendar, Info, MessageSquare, Send, Bot, User, Trash2, Cpu, ChevronRight, AlertCircle, Loader2, Coffee, ShieldCheck, ShieldAlert, Zap, List, Edit2, Link as LinkIcon, ExternalLink, Sparkles } from 'lucide-react';
+import {
+  Plus, Wrench, Calendar, Send, Bot, Trash2, AlertCircle, Loader2, Coffee, ShieldCheck, ShieldAlert,
+  Zap, List, Edit2, ExternalLink, Camera, BookOpen, Settings, Download, Upload, X, ImagePlus, Search, ChevronLeft,
+} from 'lucide-react';
+
+const KLUCZ_SPRZET = 'smart_serwis_devices';
+const KLUCZ_CZAT = 'smart_serwis_chat';
+const KLUCZ_KOD = 'smart_serwis_kod';
+const PUSTE = { type: '', brand: '', model: '', serial: '', purchaseDate: '', warrantyMonths: 24, manualUrl: '', notes: '' };
+
+function wczytaj(klucz, domyslnie) {
+  try { const v = localStorage.getItem(klucz); return v ? JSON.parse(v) : domyslnie; } catch { return domyslnie; }
+}
+const godzina = () => new Date().toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit' });
+const nazwa = d => [d.brand, d.model].filter(Boolean).join(' ') || d.type || 'Urządzenie';
+
+// zdjęcie z aparatu → mniejszy JPEG (limit wielkości zapytania na Vercelu ~4,5 MB)
+function zmniejsz(plik, max = 1400) {
+  return new Promise((ok, zle) => {
+    const img = new Image();
+    img.onload = () => {
+      const s = Math.min(1, max / Math.max(img.width, img.height));
+      const c = document.createElement('canvas');
+      c.width = Math.round(img.width * s); c.height = Math.round(img.height * s);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(img.src);
+      ok(c.toDataURL('image/jpeg', 0.82));
+    };
+    img.onerror = () => zle(new Error('Nie udało się wczytać zdjęcia.'));
+    img.src = URL.createObjectURL(plik);
+  });
+}
+
+async function zapytajAI(body) {
+  const odp = await fetch('/api/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-serwis-kod': localStorage.getItem(KLUCZ_KOD) || '' },
+    body: JSON.stringify(body),
+  });
+  const dane = await odp.json().catch(() => ({}));
+  if (!odp.ok) throw new Error(dane.error || `Błąd serwera (${odp.status})`);
+  return dane;
+}
+
+function gwarancja(d) {
+  if (!d.purchaseDate || !Number(d.warrantyMonths)) return null;
+  const koniec = new Date(d.purchaseDate);
+  koniec.setMonth(koniec.getMonth() + Number(d.warrantyMonths));
+  return { minela: new Date() > koniec, data: koniec.toLocaleDateString('pl-PL') };
+}
 
 export default function App() {
-  const [devices, setDevices] = useState(() => {
-    try {
-      const saved = localStorage.getItem('smart_serwis_devices');
-      return saved ? JSON.parse(saved) : [];
-    } catch (e) {
-      return [];
-    }
-  });
+  const [devices, setDevices] = useState(() => wczytaj(KLUCZ_SPRZET, []));
+  const [chats, setChats] = useState(() => wczytaj(KLUCZ_CZAT, {}));
+  const [widok, setWidok] = useState('lista'); // lista | formularz | czat | ustawienia
+  const [wybrane, setWybrane] = useState(null);
+  const [edycja, setEdycja] = useState(null);
+  const [doUsuniecia, setDoUsuniecia] = useState(null);
 
-  const [chatHistory, setChatHistory] = useState(() => {
-    try {
-      const saved = localStorage.getItem('smart_serwis_chat');
-      return saved ? JSON.parse(saved) : {};
-    } catch (e) {
-      return {};
-    }
-  });
-  
+  useEffect(() => { localStorage.setItem(KLUCZ_SPRZET, JSON.stringify(devices)); }, [devices]);
   useEffect(() => {
-    localStorage.setItem('smart_serwis_devices', JSON.stringify(devices));
-  }, [devices]);
+    try { localStorage.setItem(KLUCZ_CZAT, JSON.stringify(chats)); } catch { /* pełna pamięć – trudno */ }
+  }, [chats]);
 
-  useEffect(() => {
-    localStorage.setItem('smart_serwis_chat', JSON.stringify(chatHistory));
-  }, [chatHistory]);
-
-  const [activeTab, setActiveTab] = useState('list');
-  const [selectedDevice, setSelectedDevice] = useState(null);
-  
-  const [editingId, setEditingId] = useState(null);
-  const [newDevice, setNewDevice] = useState({ type: '', brand: '', model: '', purchaseDate: '', warrantyMonths: 24, manualUrl: '' });
-  const [confirmDeleteId, setConfirmDeleteId] = useState(null);
-
-  const handleAddOrEditDevice = (e) => {
-    e.preventDefault();
-    if (!newDevice.brand || !newDevice.model) return;
-    
-    if (editingId) {
-      setDevices(devices.map(d => d.id === editingId ? { ...newDevice, id: editingId } : d));
-    } else {
-      const device = { id: Date.now(), ...newDevice };
-      setDevices([...devices, device]);
-    }
-    resetForm();
+  const zapisz = (d) => {
+    if (d.id) setDevices(devices.map(x => x.id === d.id ? d : x));
+    else setDevices([...devices, { ...d, id: Date.now() }]);
+    setEdycja(null); setWidok('lista');
   };
-
-  const startEditDevice = (device) => {
-    setNewDevice(device);
-    setEditingId(device.id);
-    setActiveTab('add');
-  };
-
-  const deleteDevice = (id) => {
+  const usun = (id) => {
     setDevices(devices.filter(d => d.id !== id));
-    setConfirmDeleteId(null);
-    
-    const newHistory = { ...chatHistory };
-    delete newHistory[id];
-    setChatHistory(newHistory);
-    
-    if (selectedDevice?.id === id) {
-      setSelectedDevice(null);
-      setActiveTab('list');
-    }
+    const c = { ...chats }; delete c[id]; setChats(c);
+    setDoUsuniecia(null);
   };
-
-  const resetForm = () => {
-    setNewDevice({ type: '', brand: '', model: '', purchaseDate: '', warrantyMonths: 24, manualUrl: '' });
-    setEditingId(null);
-    setActiveTab('list');
-  };
-
-  const openChat = (device) => {
-    setSelectedDevice(device);
-    setActiveTab('chat');
-  };
-
-  const checkWarranty = (dateString, months) => {
-    if (!dateString) return null;
-    const purchaseDate = new Date(dateString);
-    const expirationDate = new Date(purchaseDate.setMonth(purchaseDate.getMonth() + Number(months)));
-    const today = new Date();
-    const isExpired = today > expirationDate;
-    return { isExpired, expirationDate: expirationDate.toLocaleDateString() };
-  };
+  const aktualizujUrzadzenie = (d) => { setDevices(devices.map(x => x.id === d.id ? d : x)); setWybrane(d); };
+  const otworzCzat = (d) => { setWybrane(d); setWidok('czat'); };
 
   return (
     <div className="h-[100dvh] bg-slate-50 flex flex-col font-sans overflow-hidden">
-      <header className="bg-blue-600 text-white shadow-md p-3 flex flex-col sm:flex-row items-center justify-between shrink-0 gap-3 z-10">
-        
-        {/* LOGO KLIKALNE - POWRÓT DO STRONY GŁÓWNEJ */}
-        <div 
-          onClick={() => { resetForm(); setActiveTab('list'); }}
-          className="flex items-center gap-2 w-full sm:w-auto justify-center sm:justify-start cursor-pointer hover:text-blue-200 transition-colors"
-          title="Wróć na stronę główną"
-        >
-          <Wrench className="w-5 h-5 sm:w-6 sm:h-6" />
-          <h1 className="text-lg sm:text-xl font-bold tracking-wide truncate">AGD/RTV Assistant</h1>
-        </div>
-        
-        <nav className="flex gap-2 w-full sm:w-auto justify-center">
-          <button 
-            onClick={() => { resetForm(); setActiveTab('list'); }}
-            className={`flex-1 sm:flex-none flex justify-center items-center gap-1 px-3 py-2 rounded-md transition-colors text-sm font-medium ${activeTab === 'list' || activeTab === 'chat' ? 'bg-blue-700' : 'bg-blue-500 hover:bg-blue-400'}`}
-          >
-            <List className="w-4 h-4" />
-            <span className="hidden sm:inline">Urządzenia</span>
-          </button>
-          <button 
-            onClick={() => { resetForm(); setActiveTab('add'); }}
-            className={`flex-1 sm:flex-none flex justify-center items-center gap-1 px-3 py-2 rounded-md transition-colors text-sm font-medium ${activeTab === 'add' && !editingId ? 'bg-blue-700' : 'bg-blue-500 hover:bg-blue-400'}`}
-          >
-            <Plus className="w-4 h-4" /> 
-            <span className="hidden sm:inline">Dodaj</span>
-          </button>
-          
-          {/* PRZYCISK KAWY Z TEKSTEM */}
-          <a 
-            href="https://buycoffee.to/magiccolor" 
-            target="_blank" 
-            rel="noopener noreferrer"
-            title="Postaw kawę twórcy"
-            className="flex items-center justify-center gap-1.5 px-3 py-2 bg-amber-500 hover:bg-amber-400 text-white rounded-md transition-colors font-medium shadow-sm text-xs sm:text-sm"
-          >
-            <Coffee className="w-4 h-4" />
-            <span className="hidden sm:inline">Postaw kawę</span>
-          </a>
-        </nav>
+      <header className="bg-blue-600 text-white shadow-md px-3 py-2.5 flex items-center gap-2 shrink-0">
+        <button onClick={() => { setEdycja(null); setWidok('lista'); }} className="flex items-center gap-2 min-w-0 flex-1 text-left">
+          <Wrench className="w-5 h-5 shrink-0" />
+          <h1 className="text-lg font-bold truncate">Smart Serwis</h1>
+        </button>
+        <button onClick={() => { setEdycja({ ...PUSTE }); setWidok('formularz'); }} className="p-2 rounded-lg bg-blue-500 hover:bg-blue-400" title="Dodaj urządzenie"><Plus className="w-5 h-5" /></button>
+        <button onClick={() => setWidok('ustawienia')} className="p-2 rounded-lg bg-blue-500 hover:bg-blue-400" title="Ustawienia i kopia"><Settings className="w-5 h-5" /></button>
+        <a href="https://buycoffee.to/magiccolor" target="_blank" rel="noopener noreferrer" className="p-2 rounded-lg bg-amber-500 hover:bg-amber-400" title="Postaw kawę"><Coffee className="w-5 h-5" /></a>
       </header>
 
-      <main className="flex-1 w-full max-w-6xl mx-auto p-2 sm:p-4 flex gap-6 overflow-hidden relative">
-        
-        {activeTab === 'chat' && (
-          <div className="w-1/3 bg-white rounded-xl shadow-sm border border-slate-200 p-4 hidden md:flex flex-col overflow-y-auto">
-            <h2 className="font-semibold text-slate-700 mb-4 flex items-center gap-2 shrink-0">
-              <Cpu className="w-5 h-5 text-blue-500" /> Twój sprzęt
-            </h2>
-            <div className="flex flex-col gap-2 overflow-y-auto">
-              {devices.map(device => (
-                <div 
-                  key={device.id} 
-                  onClick={() => openChat(device)}
-                  className={`p-3 rounded-lg cursor-pointer border transition-all ${selectedDevice?.id === device.id ? 'border-blue-500 bg-blue-50' : 'border-slate-100 hover:border-blue-300 hover:bg-slate-50'}`}
-                >
-                  <div className="font-medium text-slate-800">{device.brand} {device.type}</div>
-                  <div className="text-xs text-slate-500">{device.model}</div>
-                </div>
-              ))}
-            </div>
+      <main className="flex-1 w-full max-w-3xl mx-auto overflow-hidden flex flex-col">
+        {widok === 'lista' && (
+          <div className="p-3 sm:p-5 overflow-y-auto h-full">
+            {devices.length === 0 ? (
+              <div className="flex flex-col items-center justify-center text-center py-16 px-4">
+                <Bot className="w-16 h-16 text-blue-600 mb-4" />
+                <h2 className="text-2xl font-bold text-slate-800 mb-2">Twój domowy serwisant</h2>
+                <p className="text-slate-600 mb-6">Dodaj sprzęt – wystarczy np. „Pralka AEG”. Numer modelu najłatwiej wpisać zdjęciem tabliczki znamionowej.</p>
+                <button onClick={() => { setEdycja({ ...PUSTE }); setWidok('formularz'); }} className="bg-blue-600 text-white font-semibold py-3 px-6 rounded-full flex items-center gap-2"><Plus className="w-5 h-5" /> Dodaj pierwsze urządzenie</button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {devices.map(d => {
+                  const g = gwarancja(d);
+                  return (
+                    <div key={d.id} className="relative bg-white border border-slate-200 rounded-xl p-4 flex flex-col">
+                      {doUsuniecia === d.id && (
+                        <div className="absolute inset-0 bg-white/95 z-10 rounded-xl flex flex-col items-center justify-center gap-3">
+                          <p className="font-bold text-slate-800">Usunąć {nazwa(d)}?</p>
+                          <div className="flex gap-2">
+                            <button onClick={() => setDoUsuniecia(null)} className="px-4 py-2 text-sm bg-slate-100 rounded-lg">Anuluj</button>
+                            <button onClick={() => usun(d.id)} className="px-4 py-2 text-sm bg-red-600 text-white rounded-lg">Usuń</button>
+                          </div>
+                        </div>
+                      )}
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="text-xs font-semibold uppercase tracking-wide text-blue-700 bg-blue-100 px-2 py-1 rounded-full">{d.type || 'Sprzęt'}</span>
+                        <div className="flex">
+                          <button onClick={() => { setEdycja(d); setWidok('formularz'); }} className="p-1.5 text-slate-400 hover:text-blue-600" title="Edytuj"><Edit2 className="w-4 h-4" /></button>
+                          <button onClick={() => setDoUsuniecia(d.id)} className="p-1.5 text-slate-400 hover:text-red-600" title="Usuń"><Trash2 className="w-4 h-4" /></button>
+                        </div>
+                      </div>
+                      <h3 className="text-lg font-bold text-slate-800 mt-2">{d.brand || d.type}</h3>
+                      <p className="text-slate-600 text-sm">{d.model || <span className="italic text-slate-400">model nieznany</span>}</p>
+                      <div className="flex flex-wrap gap-1.5 mt-3 text-xs">
+                        {d.purchaseDate && <span className="flex items-center gap-1 text-slate-500"><Calendar className="w-3 h-3" /> {d.purchaseDate}</span>}
+                        {g && (g.minela
+                          ? <span className="flex items-center gap-1 text-red-700 bg-red-50 px-1.5 py-0.5 rounded"><ShieldAlert className="w-3 h-3" /> po gwarancji</span>
+                          : <span className="flex items-center gap-1 text-green-700 bg-green-50 px-1.5 py-0.5 rounded"><ShieldCheck className="w-3 h-3" /> gwarancja do {g.data}</span>)}
+                        {d.manualUrl && <a href={d.manualUrl} target="_blank" rel="noopener noreferrer" className="flex items-center gap-1 text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded"><BookOpen className="w-3 h-3" /> instrukcja</a>}
+                      </div>
+                      <button onClick={() => otworzCzat(d)} className="mt-3 w-full flex items-center justify-center gap-2 bg-blue-50 hover:bg-blue-100 text-blue-700 py-2.5 rounded-lg font-medium"><Bot className="w-4 h-4" /> Zapytaj serwisanta AI</button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
 
-        <div className="flex-1 bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden flex flex-col w-full h-full">
-          
-          {activeTab === 'list' && (
-            <div className="p-4 sm:p-6 overflow-y-auto h-full relative flex flex-col">
-              
-              {devices.length === 0 ? (
-                <div className="flex flex-col items-center justify-center flex-1 text-center max-w-2xl mx-auto px-4">
-                  <div className="bg-gradient-to-tr from-blue-600 to-cyan-500 p-6 rounded-3xl shadow-xl mb-8 relative">
-                    <Sparkles className="w-8 h-8 text-yellow-300 absolute -top-3 -right-3" />
-                    <Bot className="w-16 h-16 text-white" />
-                  </div>
-                  <h2 className="text-3xl sm:text-4xl font-extrabold text-slate-800 mb-4 tracking-tight">
-                    Twój Asystent Domowy
-                  </h2>
-                  <p className="text-slate-600 text-lg mb-8 leading-relaxed">
-                    Zarządzaj swoim sprzętem w jednym miejscu. Zapisuj gwarancje, dodawaj instrukcje i diagnozuj awarie w kilka sekund z pomocą sztucznej inteligencji.
-                  </p>
-                  <button 
-                    onClick={() => { resetForm(); setActiveTab('add'); }} 
-                    className="bg-blue-600 hover:bg-blue-700 text-white font-semibold py-4 px-8 rounded-full shadow-lg hover:shadow-xl transition-all flex items-center gap-3 transform hover:-translate-y-1"
-                  >
-                    <Plus className="w-6 h-6" /> Dodaj pierwsze urządzenie
-                  </button>
-                </div>
-              ) : (
-                <>
-                  <h2 className="text-xl sm:text-2xl font-bold text-slate-800 mb-4 sm:mb-6">Zarządzanie Domowym Sprzętem</h2>
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 mb-8">
-                    {devices.map(device => (
-                      <div key={device.id} className="border border-slate-200 rounded-xl p-4 sm:p-5 hover:shadow-md transition-shadow relative group bg-white flex flex-col">
-                        
-                        {confirmDeleteId === device.id ? (
-                          <div className="absolute inset-0 bg-white/95 z-10 rounded-xl flex flex-col items-center justify-center p-4 text-center">
-                             <AlertCircle className="w-8 h-8 text-red-500 mb-2"/>
-                             <p className="text-sm font-bold text-slate-800 mb-4">Usunąć to urządzenie?</p>
-                             <div className="flex gap-2">
-                               <button onClick={() => setConfirmDeleteId(null)} className="px-4 py-2 text-xs bg-slate-100 hover:bg-slate-200 rounded-lg font-medium">Anuluj</button>
-                               <button onClick={() => deleteDevice(device.id)} className="px-4 py-2 text-xs bg-red-600 text-white hover:bg-red-700 rounded-lg font-medium">Usuń</button>
-                             </div>
-                          </div>
-                        ) : null}
+        {widok === 'formularz' && edycja && <Formularz start={edycja} onZapisz={zapisz} onAnuluj={() => { setEdycja(null); setWidok('lista'); }} />}
 
-                        <div className="flex items-start justify-between mb-3">
-                          <div>
-                            <span className="text-xs font-semibold uppercase tracking-wider text-blue-600 bg-blue-100 px-2 py-1 rounded-full">
-                              {device.type}
-                            </span>
-                          </div>
-                          
-                          <div className="flex gap-1 md:opacity-0 group-hover:opacity-100 transition-opacity">
-                            <button 
-                              onClick={() => startEditDevice(device)}
-                              className="p-1.5 text-slate-400 hover:text-blue-500 hover:bg-blue-50 rounded-md transition-colors"
-                              title="Edytuj"
-                            >
-                              <Edit2 className="w-4 h-4" />
-                            </button>
-                            <button 
-                              onClick={() => setConfirmDeleteId(device.id)}
-                              className="p-1.5 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-md transition-colors"
-                              title="Usuń urządzenie"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          </div>
-                        </div>
-                        
-                        <h3 className="text-lg font-bold text-slate-800">{device.brand}</h3>
-                        <p className="text-slate-600 text-sm mb-4">{device.model}</p>
-                        
-                        <div className="flex-1">
-                          <div className="flex items-center text-xs text-slate-500 mb-2 gap-1">
-                            <Calendar className="w-3 h-3" /> Kupiono: {device.purchaseDate || 'Brak daty'}
-                          </div>
-                          
-                          {device.purchaseDate && device.warrantyMonths && (
-                            <div className="mb-3">
-                              {(() => {
-                                const warranty = checkWarranty(device.purchaseDate, device.warrantyMonths);
-                                if (!warranty) return null;
-                                return warranty.isExpired ? (
-                                  <div className="flex items-center gap-1 text-[11px] sm:text-xs text-red-600 bg-red-50 p-1.5 rounded-md w-fit border border-red-100">
-                                    <ShieldAlert className="w-3 h-3" /> Po gwarancji ({warranty.expirationDate})
-                                  </div>
-                                ) : (
-                                  <div className="flex items-center gap-1 text-[11px] sm:text-xs text-green-700 bg-green-50 p-1.5 rounded-md w-fit border border-green-100">
-                                    <ShieldCheck className="w-3 h-3" /> Gwarancja do: {warranty.expirationDate}
-                                  </div>
-                                );
-                              })()}
-                            </div>
-                          )}
+        {widok === 'czat' && wybrane && (
+          <Czat
+            key={wybrane.id}
+            device={wybrane}
+            historia={chats[wybrane.id] || []}
+            ustawHistorie={(h) => setChats(c => ({ ...c, [wybrane.id]: h }))}
+            onWstecz={() => setWidok('lista')}
+            onZapiszInstrukcje={(url) => aktualizujUrzadzenie({ ...wybrane, manualUrl: url })}
+          />
+        )}
 
-                          {device.manualUrl && (
-                             <a href={device.manualUrl} target="_blank" rel="noopener noreferrer" className="flex items-center gap-1 text-[11px] sm:text-xs text-blue-700 bg-blue-50 hover:bg-blue-100 p-1.5 rounded-md w-fit border border-blue-200 mb-4 transition-colors">
-                                <ExternalLink className="w-3 h-3" /> Instrukcja PDF / Strona
-                             </a>
-                          )}
-                        </div>
-                        
-                        <button 
-                          onClick={() => openChat(device)}
-                          className="w-full mt-auto flex items-center justify-center gap-2 bg-slate-100 hover:bg-blue-50 text-blue-700 py-2 rounded-lg transition-colors font-medium text-sm"
-                        >
-                          <Bot className="w-4 h-4" /> Zapytaj Serwis AI
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                </>
-              )}
-
-              {/* BANER WSPARCIA NA DOLE STRONY GŁÓWNEJ */}
-              <div className="mt-auto pt-8 pb-4 w-full">
-                <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row items-center justify-between gap-4 shadow-sm">
-                  <div className="flex items-center gap-3 sm:gap-4 text-center sm:text-left">
-                    <div className="bg-amber-100 p-3 rounded-full shrink-0">
-                      <Coffee className="w-6 h-6 sm:w-8 sm:h-8 text-amber-600" />
-                    </div>
-                    <div>
-                      <h4 className="font-bold text-amber-900 text-sm sm:text-base mb-1">Podoba Ci się ta aplikacja?</h4>
-                      <p className="text-xs sm:text-sm text-amber-700">Wspieraj dalszy rozwój i postaw wirtualną kawę twórcy!</p>
-                    </div>
-                  </div>
-                  <a 
-                    href="https://buycoffee.to/magiccolor" 
-                    target="_blank" 
-                    rel="noopener noreferrer"
-                    className="w-full sm:w-auto whitespace-nowrap px-5 py-3 bg-amber-500 hover:bg-amber-600 text-white font-semibold rounded-xl shadow-sm transition-transform hover:-translate-y-0.5 flex items-center justify-center gap-2 text-sm"
-                  >
-                    ☕ Postaw kawę
-                  </a>
-                </div>
-              </div>
-
-            </div>
-          )}
-
-          {activeTab === 'add' && (
-            <div className="p-4 sm:p-6 max-w-2xl mx-auto w-full overflow-y-auto h-full">
-              <h2 className="text-xl sm:text-2xl font-bold text-slate-800 mb-6 flex items-center gap-2">
-                {editingId ? <Edit2 className="text-blue-500" /> : <Plus className="text-blue-500" />} 
-                {editingId ? 'Edytuj urządzenie' : 'Nowe urządzenie'}
-              </h2>
-              
-              <form onSubmit={handleAddOrEditDevice} className="space-y-4 pb-20">
-                <div>
-                  <label className="block text-sm font-medium text-slate-700 mb-1">Typ urządzenia (np. Pralka, TV)</label>
-                  <input 
-                    type="text" 
-                    required
-                    className="w-full border border-slate-300 rounded-lg px-4 py-3 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
-                    value={newDevice.type}
-                    onChange={(e) => setNewDevice({...newDevice, type: e.target.value})}
-                    placeholder="np. Zmywarka"
-                  />
-                </div>
-                
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-sm font-medium text-slate-700 mb-1">Producent (Marka)</label>
-                    <input 
-                      type="text" 
-                      required
-                      className="w-full border border-slate-300 rounded-lg px-4 py-3 focus:ring-2 focus:ring-blue-500 outline-none"
-                      value={newDevice.brand}
-                      onChange={(e) => setNewDevice({...newDevice, brand: e.target.value})}
-                      placeholder="np. Samsung"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-sm font-medium text-slate-700 mb-1">Model (Numer)</label>
-                    <input 
-                      type="text" 
-                      required
-                      className="w-full border border-slate-300 rounded-lg px-4 py-3 focus:ring-2 focus:ring-blue-500 outline-none"
-                      value={newDevice.model}
-                      onChange={(e) => setNewDevice({...newDevice, model: e.target.value})}
-                      placeholder="np. WW90T534DAE"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-sm font-medium text-slate-700 mb-1">Data zakupu</label>
-                    <input 
-                      type="date" 
-                      className="w-full border border-slate-300 rounded-lg px-4 py-3 focus:ring-2 focus:ring-blue-500 outline-none bg-white"
-                      value={newDevice.purchaseDate}
-                      onChange={(e) => setNewDevice({...newDevice, purchaseDate: e.target.value})}
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-sm font-medium text-slate-700 mb-1">Okres gwarancji (miesiące)</label>
-                    <input 
-                      type="number" 
-                      min="0"
-                      className="w-full border border-slate-300 rounded-lg px-4 py-3 focus:ring-2 focus:ring-blue-500 outline-none"
-                      value={newDevice.warrantyMonths}
-                      onChange={(e) => setNewDevice({...newDevice, warrantyMonths: e.target.value})}
-                    />
-                  </div>
-                </div>
-                
-                <div>
-                  <label className="block text-sm font-medium text-slate-700 mb-1 flex items-center gap-1">
-                    <LinkIcon className="w-4 h-4 text-slate-400" /> Link do instrukcji (opcjonalnie)
-                  </label>
-                  <input 
-                    type="url" 
-                    className="w-full border border-slate-300 rounded-lg px-4 py-3 focus:ring-2 focus:ring-blue-500 outline-none"
-                    value={newDevice.manualUrl || ''}
-                    onChange={(e) => setNewDevice({...newDevice, manualUrl: e.target.value})}
-                    placeholder="https://..."
-                  />
-                  <p className="text-xs text-slate-500 mt-1">Gdy AI znajdzie link do instrukcji, wklej go tutaj, aby mieć go pod ręką.</p>
-                </div>
-
-                <div className="pt-4 flex flex-col sm:flex-row gap-3 mt-4">
-                  <button 
-                    type="submit"
-                    className="w-full bg-blue-600 hover:bg-blue-700 text-white font-medium py-3 rounded-lg transition-colors flex justify-center items-center gap-2"
-                  >
-                    {editingId ? <Edit2 className="w-5 h-5" /> : <Plus className="w-5 h-5" />} 
-                    {editingId ? 'Zapisz zmiany' : 'Zapisz w bazie'}
-                  </button>
-                  <button 
-                    type="button"
-                    onClick={resetForm}
-                    className="w-full sm:w-1/3 px-6 py-3 border border-slate-300 rounded-lg text-slate-700 hover:bg-slate-50 transition-colors"
-                  >
-                    Anuluj
-                  </button>
-                </div>
-              </form>
-            </div>
-          )}
-
-          {activeTab === 'chat' && selectedDevice && (
-            <ChatInterface 
-              device={selectedDevice} 
-              history={chatHistory[selectedDevice.id] || []}
-              updateHistory={(newMessages) => setChatHistory({...chatHistory, [selectedDevice.id]: newMessages})}
-            />
-          )}
-
-        </div>
+        {widok === 'ustawienia' && <Ustawienia devices={devices} chats={chats} setDevices={setDevices} setChats={setChats} onWstecz={() => setWidok('lista')} />}
       </main>
     </div>
   );
 }
 
-function ChatInterface({ device, history, updateHistory }) {
-  const [input, setInput] = useState('');
-  const [isTyping, setIsTyping] = useState(false);
-  const [showClearConfirm, setShowClearConfirm] = useState(false);
-  const messagesEndRef = useRef(null);
+function Pole({ label, children, podpowiedz }) {
+  return (
+    <label className="block">
+      <span className="block text-sm font-medium text-slate-700 mb-1">{label}</span>
+      {children}
+      {podpowiedz && <span className="block text-xs text-slate-500 mt-1">{podpowiedz}</span>}
+    </label>
+  );
+}
+const klasaPola = 'w-full border border-slate-300 rounded-lg px-3 py-2.5 bg-white focus:ring-2 focus:ring-blue-500 outline-none';
 
-  const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+function Formularz({ start, onZapisz, onAnuluj }) {
+  const [d, setD] = useState({ ...PUSTE, ...start });
+  const [czyta, setCzyta] = useState(false);
+  const [komunikat, setKomunikat] = useState('');
+  const aparat = useRef(null);
+  const ustaw = (k) => (e) => setD({ ...d, [k]: e.target.value });
+
+  const tabliczka = async (e) => {
+    const plik = e.target.files?.[0];
+    e.target.value = '';
+    if (!plik) return;
+    setCzyta(true); setKomunikat('');
+    try {
+      const image = await zmniejsz(plik, 1600);
+      const { dane } = await zapytajAI({ mode: 'tabliczka', image });
+      const nowe = { ...d };
+      for (const k of ['type', 'brand', 'model', 'serial']) if (dane[k] && !String(d[k] || '').trim()) nowe[k] = String(dane[k]).trim();
+      // model i numer seryjny ze zdjęcia nadpisują – po to się je robi
+      if (dane.model) nowe.model = String(dane.model).trim();
+      if (dane.serial) nowe.serial = String(dane.serial).trim();
+      setD(nowe);
+      setKomunikat(`Odczytane – sprawdź, czy wszystko się zgadza.${dane.uwagi ? ' ' + dane.uwagi : ''}`);
+    } catch (err) {
+      setKomunikat(err.message);
+    } finally { setCzyta(false); }
   };
 
-  useEffect(() => {
-    scrollToBottom();
-  }, [history, isTyping]);
-
-  useEffect(() => {
-    if (history.length === 0) {
-      const welcomeMsg = {
-        role: 'ai',
-        text: `Cześć! Jestem Twoim asystentem technicznym. Widzę, że masz problem z urządzeniem **${device.brand} ${device.model}** (${device.type}). \n\nMogę pomóc Ci znaleźć instrukcję obsługi, rozszyfrować kod błędu lub znaleźć ukryte funkcje serwisowe. W czym mogę pomóc?`,
-        timestamp: new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})
-      };
-      updateHistory([welcomeMsg]);
-    }
-  }, [device.id]);
-
-  const handleClearHistory = () => {
-    updateHistory([]);
-    setShowClearConfirm(false);
-  };
-
-  const callGeminiAPI = async (userText, retries = 5) => {
-    const prompt = `
-Użytkownik pyta o urządzenie:
-Marka: ${device.brand}
-Model: ${device.model}
-Typ: ${device.type}
-
-Pytanie: ${userText}
-`;
-
-    const payload = {
-      contents: [{ parts: [{ text: prompt }] }],
-      systemInstruction: { parts: [{ text: "Jesteś ekspertem serwisowym. Twoim zadaniem jest podawanie BEZPOŚREDNICH i KONKRETNYCH odpowiedzi technicznych. Nie odsyłaj użytkownika do wyszukiwarki ani ogólnych stron wsparcia. Jeśli użytkownik pyta o części (np. RAM, filtry), podaj dokładny typ i parametry dla tego konkretnego modelu. Jeśli pyta o kod błędu, podaj jego dokładne znaczenie i kroki naprawy. Używaj wyszukiwarki Google, aby znaleźć twarde dane techniczne na temat zadanego modelu. Bądź zwięzły i profesjonalny." }] },
-      tools: [{ google_search: {} }] 
-    };
-
-    let delay = 1000;
-    for (let i = 0; i < retries; i++) {
-      try {
-        const response = await fetch(`/api/chat`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
-        });
-
-        if (!response.ok) {
-          let errorText = await response.text();
-          let errorMsg = errorText;
-          try {
-            const parsed = JSON.parse(errorText);
-            errorMsg = parsed.error?.message || parsed.error || errorText;
-          } catch(e) {
-            if (errorMsg.length > 150) errorMsg = errorMsg.substring(0, 150) + '...';
-          }
-          throw new Error(`Błąd ${response.status} - ${errorMsg}`);
-        }
-        
-        const data = await response.json();
-        return data.candidates?.[0]?.content?.parts?.[0]?.text || "Przepraszam, nie udało mi się wygenerować odpowiedzi.";
-      } catch (error) {
-        if (i === retries - 1) {
-          return `🚨 **Szczegóły błędu:**\n${error.message}`;
-        }
-        await new Promise(res => setTimeout(res, delay));
-        delay *= 2;
-      }
-    }
-  };
-
-  const handleSend = async (e) => {
+  const wyslij = (e) => {
     e.preventDefault();
-    if (!input.trim()) return;
-
-    const userMessage = {
-      role: 'user',
-      text: input,
-      timestamp: new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})
-    };
-
-    const newHistory = [...history, userMessage];
-    updateHistory(newHistory);
-    setInput('');
-    setIsTyping(true);
-
-    const aiResponseText = await callGeminiAPI(userMessage.text);
-
-    const aiMessage = {
-      role: 'ai',
-      text: aiResponseText,
-      timestamp: new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})
-    };
-
-    updateHistory([...newHistory, aiMessage]);
-    setIsTyping(false);
+    if (!d.type.trim() && !d.brand.trim()) { setKomunikat('Wpisz przynajmniej, co to za sprzęt (np. Pralka).'); return; }
+    onZapisz(d);
   };
 
-  const formatText = (text) => {
-    if (!text) return null;
-    const parts = text.split(/(\*\*.*?\*\*|\n)/g);
-    return parts.map((part, i) => {
-      if (part === '\n') return <br key={i} />;
-      if (part.startsWith('**') && part.endsWith('**')) {
-        return <strong key={i} className="font-semibold text-slate-800">{part.slice(2, -2)}</strong>;
-      }
-      return <span key={i}>{part}</span>;
-    });
+  return (
+    <form onSubmit={wyslij} className="p-4 sm:p-6 overflow-y-auto h-full space-y-4 pb-24">
+      <h2 className="text-xl font-bold text-slate-800">{d.id ? 'Edytuj urządzenie' : 'Nowe urządzenie'}</h2>
+
+      <button type="button" onClick={() => aparat.current?.click()} disabled={czyta} className="w-full flex items-center justify-center gap-2 border-2 border-dashed border-blue-300 bg-blue-50 text-blue-700 rounded-xl py-4 font-medium">
+        {czyta ? <><Loader2 className="w-5 h-5 animate-spin" /> Czytam tabliczkę…</> : <><Camera className="w-5 h-5" /> Zrób zdjęcie tabliczki znamionowej</>}
+      </button>
+      <input ref={aparat} type="file" accept="image/*" capture="environment" className="hidden" onChange={tabliczka} />
+      <p className="text-xs text-slate-500 -mt-2">Tabliczka jest zwykle z tyłu, w drzwiach (pralka, zmywarka) albo pod spodem (laptop). Wszystkie pola poniżej są nieobowiązkowe – wystarczy typ albo marka.</p>
+      {komunikat && <div className="text-sm bg-amber-50 border border-amber-200 text-amber-900 rounded-lg p-3">{komunikat}</div>}
+
+      <Pole label="Co to za sprzęt"><input className={klasaPola} value={d.type} onChange={ustaw('type')} placeholder="np. Pralka, Telewizor, Laptop" /></Pole>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <Pole label="Marka"><input className={klasaPola} value={d.brand} onChange={ustaw('brand')} placeholder="np. AEG" /></Pole>
+        <Pole label="Model"><input className={klasaPola} value={d.model} onChange={ustaw('model')} placeholder="np. LTR7E373AP" /></Pole>
+      </div>
+      <Pole label="Numer seryjny (S/N)"><input className={klasaPola} value={d.serial} onChange={ustaw('serial')} placeholder="przyda się przy gwarancji" /></Pole>
+      <div className="grid grid-cols-2 gap-4">
+        <Pole label="Data zakupu"><input type="date" className={klasaPola} value={d.purchaseDate} onChange={ustaw('purchaseDate')} /></Pole>
+        <Pole label="Gwarancja (mies.)"><input type="number" min="0" className={klasaPola} value={d.warrantyMonths} onChange={ustaw('warrantyMonths')} /></Pole>
+      </div>
+      <Pole label="Link do instrukcji" podpowiedz="Nie musisz szukać sam – w czacie jest przycisk „Znajdź instrukcję”."><input type="url" className={klasaPola} value={d.manualUrl} onChange={ustaw('manualUrl')} placeholder="https://..." /></Pole>
+      <Pole label="Notatki" podpowiedz="Np. gdzie stoi, co już było naprawiane, numer serwisu. AI je przeczyta."><textarea rows={3} className={klasaPola} value={d.notes} onChange={ustaw('notes')} /></Pole>
+
+      <div className="flex gap-3 pt-2">
+        <button type="submit" className="flex-1 bg-blue-600 hover:bg-blue-700 text-white font-medium py-3 rounded-lg">Zapisz</button>
+        <button type="button" onClick={onAnuluj} className="px-6 py-3 border border-slate-300 rounded-lg text-slate-700">Anuluj</button>
+      </div>
+    </form>
+  );
+}
+
+// **pogrubienie**, linki i nowe linie – bez żadnej biblioteki
+function Tekst({ text }) {
+  return String(text || '').split('\n').map((linia, i) => (
+    <React.Fragment key={i}>
+      {i > 0 && <br />}
+      {linia.split(/(\*\*[^*]+\*\*|https?:\/\/[^\s)\]]+)/g).map((cz, j) => {
+        if (/^\*\*[^*]+\*\*$/.test(cz)) return <strong key={j} className="font-semibold text-slate-900">{cz.slice(2, -2)}</strong>;
+        if (/^https?:\/\//.test(cz)) return <a key={j} href={cz} target="_blank" rel="noopener noreferrer" className="text-blue-700 underline break-all">{cz.replace(/^https?:\/\/(www\.)?/, '').slice(0, 45)}…</a>;
+        return <React.Fragment key={j}>{cz.replace(/^#+\s/, '')}</React.Fragment>;
+      })}
+    </React.Fragment>
+  ));
+}
+
+function Czat({ device, historia, ustawHistorie, onWstecz, onZapiszInstrukcje }) {
+  const [input, setInput] = useState('');
+  const [zdjecie, setZdjecie] = useState(null);
+  const [pisze, setPisze] = useState(false);
+  const [instrukcje, setInstrukcje] = useState(null); // {linki, uwaga} | 'szuka'
+  const [pytajCzysc, setPytajCzysc] = useState(false);
+  const dol = useRef(null);
+  const aparat = useRef(null);
+
+  useEffect(() => { dol.current?.scrollIntoView({ behavior: 'smooth' }); }, [historia, pisze, instrukcje]);
+
+  const wyslij = async (tekst) => {
+    const t = (tekst ?? input).trim();
+    if ((!t && !zdjecie) || pisze) return;
+    const moja = { role: 'user', text: t, image: zdjecie || undefined, timestamp: godzina() };
+    const nowa = [...historia, moja];
+    // zdjęcia nie zapisujemy w pamięci telefonu – tylko informację, że było
+    const doZapisu = (h) => h.map(m => m.image ? { ...m, image: undefined, zdjecie: true } : m);
+    ustawHistorie(doZapisu(nowa));
+    setInput(''); setZdjecie(null); setPisze(true);
+    try {
+      const { text, zrodla } = await zapytajAI({ device, messages: nowa.map(m => ({ role: m.role, text: m.text, image: m.image })) });
+      ustawHistorie(doZapisu([...nowa, { role: 'ai', text, zrodla, timestamp: godzina() }]));
+    } catch (e) {
+      ustawHistorie(doZapisu([...nowa, { role: 'ai', text: `⚠️ ${e.message}`, blad: true, timestamp: godzina() }]));
+    } finally { setPisze(false); }
   };
 
-  const quickPrompts = [
-    "Szukaj instrukcji PDF",
-    "Znaczenie kodów błędów",
-    "Funkcje ukryte",
-    "Jak dbać o sprzęt?"
+  const szukajInstrukcji = async () => {
+    setInstrukcje('szuka');
+    try { setInstrukcje((await zapytajAI({ mode: 'instrukcja', device })).dane); }
+    catch (e) { setInstrukcje({ linki: [], uwaga: e.message }); }
+  };
+
+  const dodajZdjecie = async (e) => {
+    const plik = e.target.files?.[0];
+    e.target.value = '';
+    if (plik) setZdjecie(await zmniejsz(plik));
+  };
+
+  const szybkie = [
+    'Pokazuje kod błędu: ',
+    'Nie działa, objawy: ',
+    'Jak to wyczyścić / odkamienić?',
+    'Jakie części eksploatacyjne pasują?',
   ];
 
   return (
-    <>
-      <div className="bg-slate-50 border-b border-slate-200 p-3 flex items-center gap-3 shrink-0 relative">
-        <div className="bg-blue-100 p-2 rounded-lg shrink-0">
-          <Bot className="text-blue-600 w-5 h-5 sm:w-6 sm:h-6" />
-        </div>
+    <div className="flex flex-col h-full bg-white">
+      <div className="border-b border-slate-200 p-2.5 flex items-center gap-2 shrink-0">
+        <button onClick={onWstecz} className="p-1.5 text-slate-500"><ChevronLeft className="w-5 h-5" /></button>
         <div className="min-w-0 flex-1">
-          <h3 className="font-bold text-slate-800 text-sm sm:text-base truncate">
-            {device.brand} {device.model}
-          </h3>
-          <p className="text-[10px] sm:text-xs text-slate-500">{device.type}</p>
+          <h3 className="font-bold text-slate-800 truncate">{nazwa(device)}</h3>
+          <p className="text-xs text-slate-500 truncate">{device.type}{device.serial ? ` · S/N ${device.serial}` : ''}</p>
         </div>
-        
-        <button 
-          onClick={() => setShowClearConfirm(true)}
-          className="p-2 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors"
-          title="Wyczyść historię czatu"
-        >
-          <Trash2 className="w-5 h-5" />
-        </button>
+        {device.manualUrl && <a href={device.manualUrl} target="_blank" rel="noopener noreferrer" className="p-2 text-blue-600" title="Instrukcja"><BookOpen className="w-5 h-5" /></a>}
+        <button onClick={() => setPytajCzysc(true)} className="p-2 text-slate-400 hover:text-red-600" title="Wyczyść rozmowę"><Trash2 className="w-5 h-5" /></button>
+      </div>
+      {pytajCzysc && (
+        <div className="bg-red-50 border-b border-red-200 p-3 flex items-center gap-2 text-sm">
+          <span className="flex-1">Wyczyścić rozmowę o tym sprzęcie?</span>
+          <button onClick={() => setPytajCzysc(false)} className="px-3 py-1.5 bg-white rounded-lg">Nie</button>
+          <button onClick={() => { ustawHistorie([]); setPytajCzysc(false); setInstrukcje(null); }} className="px-3 py-1.5 bg-red-600 text-white rounded-lg">Tak</button>
+        </div>
+      )}
 
-        {showClearConfirm && (
-          <div className="absolute top-full right-2 mt-2 bg-white border border-slate-200 shadow-xl rounded-xl p-4 z-50 w-64 sm:w-72">
-            <p className="text-sm font-semibold text-slate-800 mb-3">Usunąć historię tego czatu?</p>
-            <div className="flex gap-2 justify-end">
-              <button onClick={() => setShowClearConfirm(false)} className="px-3 py-2 text-xs bg-slate-100 hover:bg-slate-200 rounded-lg font-medium">Anuluj</button>
-              <button onClick={handleClearHistory} className="px-3 py-2 text-xs bg-red-600 text-white hover:bg-red-700 rounded-lg font-medium">Wyczyść</button>
-            </div>
+      <div className="flex-1 overflow-y-auto bg-slate-50 p-3 flex flex-col gap-3">
+        {historia.length === 0 && (
+          <div className="bg-white border border-slate-200 rounded-2xl p-4 text-sm text-slate-700">
+            Opisz problem albo wybierz coś poniżej. Możesz dołączyć zdjęcie (np. kodu błędu na wyświetlaczu).
+            {!device.model && <div className="mt-2 text-amber-800 bg-amber-50 rounded-lg p-2">Nie znam dokładnego modelu – pomogę ogólnie. Dokładniej będzie po dopisaniu modelu (Edytuj → zdjęcie tabliczki).</div>}
+            <button onClick={szukajInstrukcji} className="mt-3 flex items-center gap-2 bg-blue-600 text-white px-4 py-2 rounded-lg"><Search className="w-4 h-4" /> Znajdź instrukcję po polsku</button>
           </div>
         )}
-      </div>
 
-      <div className="flex-1 p-3 sm:p-4 overflow-y-auto bg-slate-50 flex flex-col gap-4">
-        {history.map((msg, index) => (
-          <div key={index} className={`flex max-w-[85%] sm:max-w-[80%] ${msg.role === 'user' ? 'ml-auto' : 'mr-auto'}`}>
-            {msg.role === 'ai' && (
-              <div className="w-6 h-6 sm:w-8 sm:h-8 rounded-full bg-blue-600 flex items-center justify-center text-white shrink-0 mr-2 mt-1">
-                <Bot className="w-4 h-4 sm:w-5 sm:h-5" />
-              </div>
-            )}
-            
-            <div className={`p-2.5 sm:p-3 rounded-2xl ${
-              msg.role === 'user' 
-                ? 'bg-blue-600 text-white rounded-tr-none' 
-                : 'bg-white border border-slate-200 text-slate-700 rounded-tl-none shadow-sm'
-            }`}>
-              <div className="text-sm leading-relaxed whitespace-pre-wrap break-words">
-                {msg.role === 'ai' ? formatText(msg.text) : msg.text}
-              </div>
-              <div className={`text-[9px] sm:text-[10px] mt-1 text-right ${msg.role === 'user' ? 'text-blue-200' : 'text-slate-400'}`}>
-                {msg.timestamp}
-              </div>
+        {historia.map((m, i) => (
+          <div key={i} className={`flex max-w-[88%] ${m.role === 'user' ? 'ml-auto' : 'mr-auto'}`}>
+            <div className={`p-3 rounded-2xl text-sm leading-relaxed break-words ${m.role === 'user' ? 'bg-blue-600 text-white rounded-tr-none' : m.blad ? 'bg-red-50 border border-red-200 text-red-800 rounded-tl-none' : 'bg-white border border-slate-200 text-slate-700 rounded-tl-none'}`}>
+              {m.image && <img src={m.image} alt="" className="rounded-lg mb-2 max-h-48" />}
+              {m.zdjecie && !m.image && <div className="text-xs opacity-75 mb-1">📷 zdjęcie</div>}
+              {m.role === 'ai' ? <Tekst text={m.text} /> : m.text}
+              {m.zrodla?.length > 0 && (
+                <div className="mt-2 pt-2 border-t border-slate-100 text-xs space-y-1">
+                  {m.zrodla.map((z, j) => <a key={j} href={z.url} target="_blank" rel="noopener noreferrer" className="flex items-center gap-1 text-blue-700"><ExternalLink className="w-3 h-3 shrink-0" /><span className="truncate">{z.title}</span></a>)}
+                </div>
+              )}
+              <div className={`text-[10px] mt-1 text-right ${m.role === 'user' ? 'text-blue-200' : 'text-slate-400'}`}>{m.timestamp}</div>
             </div>
           </div>
         ))}
-        
-        {isTyping && (
-          <div className="flex max-w-[80%] mr-auto">
-            <div className="w-6 h-6 sm:w-8 sm:h-8 rounded-full bg-blue-600 flex items-center justify-center text-white shrink-0 mr-2 mt-1">
-              <Bot className="w-4 h-4 sm:w-5 sm:h-5" />
-            </div>
-            <div className="p-3 rounded-2xl bg-white border border-slate-200 rounded-tl-none shadow-sm flex items-center gap-2 text-slate-500 text-sm">
-              <Loader2 className="w-4 h-4 animate-spin" /> ...
-            </div>
+
+        {instrukcje && (
+          <div className="bg-white border border-blue-200 rounded-2xl p-3 text-sm">
+            {instrukcje === 'szuka' ? (
+              <div className="flex items-center gap-2 text-slate-600"><Loader2 className="w-4 h-4 animate-spin" /> Szukam instrukcji w internecie (do minuty)…</div>
+            ) : (
+              <>
+                <div className="font-semibold text-slate-800 mb-2 flex items-center gap-2"><BookOpen className="w-4 h-4" /> Znalezione instrukcje</div>
+                {instrukcje.linki?.length ? instrukcje.linki.map((l, i) => (
+                  <div key={i} className="border border-slate-100 rounded-lg p-2 mb-2">
+                    <a href={l.url} target="_blank" rel="noopener noreferrer" className="text-blue-700 underline font-medium">{l.tytul || l.url}</a>
+                    <div className="text-xs text-slate-500">{[l.jezyk, l.pewnosc].filter(Boolean).join(' · ')}</div>
+                    <button onClick={() => { onZapiszInstrukcje(l.url); setInstrukcje({ ...instrukcje, zapisany: l.url }); }} className="mt-1 text-xs bg-blue-50 text-blue-700 px-2 py-1 rounded">
+                      {instrukcje.zapisany === l.url ? '✓ Zapisana przy urządzeniu' : 'Zapisz przy urządzeniu'}
+                    </button>
+                  </div>
+                )) : <div className="text-slate-600">Nic pewnego nie znalazłem.</div>}
+                {instrukcje.uwaga && <div className="text-xs text-slate-500 mt-1">{instrukcje.uwaga}</div>}
+              </>
+            )}
           </div>
         )}
-        <div ref={messagesEndRef} />
+
+        {pisze && <div className="mr-auto bg-white border border-slate-200 rounded-2xl p-3 text-sm text-slate-500 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> Sprawdzam… (przy szukaniu w internecie do minuty)</div>}
+        <div ref={dol} />
       </div>
 
-      <div className="p-2 sm:p-4 bg-white border-t border-slate-200 flex flex-col shrink-0">
-        <div className="flex gap-2 overflow-x-auto pb-2 mb-1 scrollbar-hide w-full" translate="no">
-          {quickPrompts.map((promptText, idx) => (
-            <button
-              key={idx}
-              type="button"
-              onClick={() => setInput(promptText)}
-              className="whitespace-nowrap flex items-center gap-1 px-3 py-1.5 bg-slate-50 hover:bg-blue-50 text-slate-600 hover:text-blue-600 text-[11px] sm:text-xs rounded-full border border-slate-200 transition-colors"
-            >
-              <Zap className="w-3 h-3 text-amber-500" /> {promptText}
-            </button>
+      <div className="p-2 border-t border-slate-200 shrink-0 bg-white">
+        <div className="flex gap-2 overflow-x-auto pb-2">
+          <button onClick={szukajInstrukcji} disabled={instrukcje === 'szuka'} className="whitespace-nowrap flex items-center gap-1 px-3 py-1.5 bg-blue-50 text-blue-700 text-xs rounded-full border border-blue-200"><BookOpen className="w-3 h-3" /> Znajdź instrukcję</button>
+          {szybkie.map(s => (
+            <button key={s} onClick={() => s.endsWith(': ') ? setInput(s) : wyslij(s)} className="whitespace-nowrap flex items-center gap-1 px-3 py-1.5 bg-slate-50 text-slate-600 text-xs rounded-full border border-slate-200"><Zap className="w-3 h-3 text-amber-500" /> {s.replace(/: $/, '')}</button>
           ))}
         </div>
-
-        <form onSubmit={handleSend} className="flex gap-2 w-full items-center">
-          <input
-            type="text"
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            placeholder="Napisz..."
-            className="flex-1 bg-slate-100 border-transparent focus:bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-200 rounded-xl px-4 py-2.5 sm:py-3 outline-none transition-all text-sm min-w-0"
-            disabled={isTyping}
-          />
-          <button 
-            type="submit"
-            disabled={!input.trim() || isTyping}
-            className="bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 text-white p-2.5 sm:p-3 rounded-xl transition-colors flex items-center justify-center shrink-0"
-          >
-            <Send className="w-5 h-5" />
-          </button>
+        {zdjecie && (
+          <div className="relative inline-block mb-2">
+            <img src={zdjecie} alt="" className="h-16 rounded-lg" />
+            <button onClick={() => setZdjecie(null)} className="absolute -top-2 -right-2 bg-slate-700 text-white rounded-full p-0.5"><X className="w-3 h-3" /></button>
+          </div>
+        )}
+        <form onSubmit={(e) => { e.preventDefault(); wyslij(); }} className="flex gap-2 items-end">
+          <button type="button" onClick={() => aparat.current?.click()} className="p-2.5 text-slate-500 bg-slate-100 rounded-xl" title="Dołącz zdjęcie"><ImagePlus className="w-5 h-5" /></button>
+          <input ref={aparat} type="file" accept="image/*" className="hidden" onChange={dodajZdjecie} />
+          <textarea rows={1} value={input} onChange={(e) => setInput(e.target.value)} placeholder="Opisz problem…" className="flex-1 bg-slate-100 rounded-xl px-3 py-2.5 outline-none text-sm resize-none max-h-32 min-w-0" disabled={pisze} />
+          <button type="submit" disabled={(!input.trim() && !zdjecie) || pisze} className="bg-blue-600 disabled:bg-slate-300 text-white p-2.5 rounded-xl"><Send className="w-5 h-5" /></button>
         </form>
       </div>
-    </>
+    </div>
+  );
+}
+
+function Ustawienia({ devices, chats, setDevices, setChats, onWstecz }) {
+  const [kod, setKod] = useState(() => localStorage.getItem(KLUCZ_KOD) || '');
+  const [info, setInfo] = useState('');
+  const plik = useRef(null);
+
+  const pobierz = () => {
+    const blob = new Blob([JSON.stringify({ wersja: 1, data: new Date().toISOString(), devices, chats }, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `smart-serwis-kopia-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    setInfo('Kopia pobrana – zachowaj plik (np. wyślij sobie mailem).');
+  };
+
+  const wczytajKopie = async (e) => {
+    const f = e.target.files?.[0];
+    e.target.value = '';
+    if (!f) return;
+    try {
+      const j = JSON.parse(await f.text());
+      if (!Array.isArray(j.devices)) throw new Error();
+      const znane = new Set(devices.map(d => d.id));
+      const nowe = j.devices.filter(d => !znane.has(d.id));
+      setDevices([...devices, ...nowe]);
+      setChats({ ...(j.chats || {}), ...chats });
+      setInfo(`Dodano ${nowe.length} urządzeń z kopii (istniejące zostały bez zmian).`);
+    } catch { setInfo('To nie jest plik kopii Smart Serwisu.'); }
+  };
+
+  return (
+    <div className="p-4 sm:p-6 overflow-y-auto h-full space-y-5">
+      <button onClick={onWstecz} className="flex items-center gap-1 text-slate-500 text-sm"><ChevronLeft className="w-4 h-4" /> Wróć</button>
+      <h2 className="text-xl font-bold text-slate-800">Ustawienia</h2>
+
+      <section className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+        <h3 className="font-semibold text-slate-800">Kopia zapasowa</h3>
+        <p className="text-sm text-slate-600">Sprzęt jest zapisany tylko w tym telefonie. Raz na jakiś czas pobierz kopię – po zmianie telefonu wczytasz ją tutaj.</p>
+        <div className="flex flex-wrap gap-2">
+          <button onClick={pobierz} className="flex items-center gap-2 bg-blue-600 text-white px-4 py-2 rounded-lg text-sm"><Download className="w-4 h-4" /> Pobierz kopię</button>
+          <button onClick={() => plik.current?.click()} className="flex items-center gap-2 border border-slate-300 px-4 py-2 rounded-lg text-sm"><Upload className="w-4 h-4" /> Wczytaj kopię</button>
+          <input ref={plik} type="file" accept=".json,application/json" className="hidden" onChange={wczytajKopie} />
+        </div>
+      </section>
+
+      <section className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+        <h3 className="font-semibold text-slate-800">Kod dostępu do AI</h3>
+        <p className="text-sm text-slate-600">Jeśli na serwerze ustawiony jest kod, wpisz go tu raz. Dzięki temu obcy nie korzystają z Twojego konta AI.</p>
+        <input className={klasaPola} value={kod} onChange={(e) => setKod(e.target.value)} placeholder="kod" />
+        <button onClick={() => { localStorage.setItem(KLUCZ_KOD, kod.trim()); setInfo('Kod zapisany.'); }} className="bg-slate-800 text-white px-4 py-2 rounded-lg text-sm">Zapisz kod</button>
+      </section>
+
+      {info && <div className="flex items-center gap-2 text-sm bg-green-50 border border-green-200 text-green-800 rounded-lg p-3"><AlertCircle className="w-4 h-4 shrink-0" /> {info}</div>}
+      <p className="text-xs text-slate-400 flex items-center gap-1"><List className="w-3 h-3" /> Urządzeń: {devices.length}</p>
+    </div>
   );
 }
