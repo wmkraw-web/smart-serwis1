@@ -15,21 +15,31 @@ function wczytaj(klucz, domyslnie) {
 const godzina = () => new Date().toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit' });
 const nazwa = d => [d.brand, d.model].filter(Boolean).join(' ') || d.type || 'Urządzenie';
 
-// zdjęcie z aparatu → mniejszy JPEG (limit wielkości zapytania na Vercelu ~4,5 MB)
-function zmniejsz(plik, max = 1400) {
-  return new Promise((ok, zle) => {
-    const img = new Image();
-    img.onload = () => {
-      const s = Math.min(1, max / Math.max(img.width, img.height));
-      const c = document.createElement('canvas');
-      c.width = Math.round(img.width * s); c.height = Math.round(img.height * s);
-      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-      URL.revokeObjectURL(img.src);
-      ok(c.toDataURL('image/jpeg', 0.82));
-    };
-    img.onerror = () => zle(new Error('Nie udało się wczytać zdjęcia.'));
-    img.src = URL.createObjectURL(plik);
-  });
+// zdjęcie z aparatu → mniejszy JPEG (limit wielkości zapytania na Vercelu ~4,5 MB).
+// Zdjęcia z telefonów mają nawet 50–200 Mpx; rozpakowanie całego w przeglądarce kończyło się
+// „zbyt mało pamięci”, więc createImageBitmap od razu dekoduje zmniejszoną wersję.
+async function zmniejsz(plik, max = 1400) {
+  let zrodlo, w, h;
+  try {
+    zrodlo = await createImageBitmap(plik, { resizeWidth: max, resizeQuality: 'high' });
+    w = zrodlo.width; h = zrodlo.height;
+  } catch {
+    zrodlo = await new Promise((ok, zle) => {
+      const img = new Image();
+      img.onload = () => ok(img);
+      img.onerror = () => zle(new Error('Nie udało się wczytać zdjęcia.'));
+      img.src = URL.createObjectURL(plik);
+    });
+    w = zrodlo.naturalWidth; h = zrodlo.naturalHeight;
+  }
+  const s = Math.min(1, max / Math.max(w, h));
+  const c = document.createElement('canvas');
+  c.width = Math.round(w * s); c.height = Math.round(h * s);
+  c.getContext('2d').drawImage(zrodlo, 0, 0, c.width, c.height);
+  if (zrodlo.close) zrodlo.close(); else URL.revokeObjectURL(zrodlo.src);
+  const wynik = c.toDataURL('image/jpeg', 0.82);
+  c.width = c.height = 0;
+  return wynik;
 }
 
 async function zapytajAI(body) {
@@ -206,9 +216,9 @@ function Formularz({ start, onZapisz, onAnuluj }) {
       <h2 className="text-xl font-bold text-slate-800">{d.id ? 'Edytuj urządzenie' : 'Nowe urządzenie'}</h2>
 
       <button type="button" onClick={() => aparat.current?.click()} disabled={czyta} className="w-full flex items-center justify-center gap-2 border-2 border-dashed border-blue-300 bg-blue-50 text-blue-700 rounded-xl py-4 font-medium">
-        {czyta ? <><Loader2 className="w-5 h-5 animate-spin" /> Czytam tabliczkę…</> : <><Camera className="w-5 h-5" /> Zrób zdjęcie tabliczki znamionowej</>}
+        {czyta ? <><Loader2 className="w-5 h-5 animate-spin" /> Czytam tabliczkę…</> : <><Camera className="w-5 h-5" /> Zdjęcie tabliczki (aparat lub galeria)</>}
       </button>
-      <input ref={aparat} type="file" accept="image/*" capture="environment" className="hidden" onChange={tabliczka} />
+      <input ref={aparat} type="file" accept="image/*" className="hidden" onChange={tabliczka} />
       <p className="text-xs text-slate-500 -mt-2">Tabliczka jest zwykle z tyłu, w drzwiach (pralka, zmywarka) albo pod spodem (laptop). Wszystkie pola poniżej są nieobowiązkowe – wystarczy typ albo marka.</p>
       {komunikat && <div className="text-sm bg-amber-50 border border-amber-200 text-amber-900 rounded-lg p-3">{komunikat}</div>}
 
@@ -284,7 +294,8 @@ function Czat({ device, historia, ustawHistorie, onWstecz, onZapiszInstrukcje })
   const dodajZdjecie = async (e) => {
     const plik = e.target.files?.[0];
     e.target.value = '';
-    if (plik) setZdjecie(await zmniejsz(plik));
+    if (!plik) return;
+    try { setZdjecie(await zmniejsz(plik)); } catch (err) { alert(err.message); }
   };
 
   const szybkie = [
