@@ -110,14 +110,17 @@ export default async function handler(req, res) {
       if (!img) return res.status(400).json({ error: 'Brak zdjęcia.' });
       const dane = await wolaj({
         model: MODEL_TABLICZKA,
-        max_tokens: 600,
+        max_tokens: 3000,
         messages: [{ role: 'user', content: [img, { type: 'text', text:
           'To zdjęcie tabliczki znamionowej (albo naklejki) sprzętu domowego. Odczytaj dane i odpowiedz WYŁĄCZNIE obiektem JSON: ' +
           '{"type":"rodzaj sprzętu po polsku, np. Pralka","brand":"marka","model":"numer/nazwa modelu (Model, Type, Mod., E-Nr, PNC)","serial":"numer seryjny (S/N, Ser.No, F-Nr)","uwagi":"krótko, jeśli coś nieczytelne"}. ' +
           'Pole, którego nie widać, zostaw puste "". Nie zgaduj cyfr – przepisz dokładnie to, co widać.' }] }],
       });
       const j = wytnijJson(tekst(dane));
-      if (!j) return res.status(502).json({ error: 'Nie udało się odczytać tabliczki – spróbuj ostrzejszego zdjęcia.' });
+      if (!j) {
+        console.error('[tabliczka]', dane.stop_reason, JSON.stringify(dane.content || []).slice(0, 500));
+        return res.status(502).json({ error: 'Nie udało się odczytać tabliczki – spróbuj ostrzejszego zdjęcia.', diag: `${dane.stop_reason} | ${tekst(dane).slice(0, 200)} | ${(dane.content || []).map(b => b.type).join(',')}` });
+      }
       return res.status(200).json({ dane: j });
     }
 
